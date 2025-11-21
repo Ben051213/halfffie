@@ -1,0 +1,433 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'firebase/auth';
+import { getFirestore, doc, setDoc, onSnapshot, collection } from 'firebase/firestore';
+import { CheckCircle, Circle, Calendar, TrendingUp, Info, Award, Clock, Activity } from 'lucide-react';
+
+// --- Firebase Configuration & Init ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+// --- Training Plan Data ---
+const START_DATE = new Date('2025-11-20'); // Phase 0 start
+const PHASE_1_START = new Date('2025-11-24'); // Week 1 start (Monday)
+
+const PACING = {
+  race: { label: 'Race Pace', km: '4:58', mile: '8:00', color: 'text-purple-600' },
+  easy: { label: 'Easy / Long', km: '5:45 - 6:15', mile: '9:15 - 10:05', color: 'text-green-600' },
+  tempo: { label: 'Tempo', km: '4:50 - 4:55', mile: '7:45 - 7:55', color: 'text-orange-600' },
+  intervals: { label: 'Intervals', km: '4:15 - 4:25', mile: '6:50 - 7:05', color: 'text-red-600' },
+};
+
+// Helper to generate dates
+const addDays = (date, days) => {
+  const result = new Date(date);
+  result.setDate(result.getDate() + days);
+  return result;
+};
+
+// Construct the full schedule
+const generateSchedule = () => {
+  const schedule = [];
+
+  // Phase 0: Kickstart (Nov 20 - 23)
+  const p0Days = [
+    { day: 'Thursday', activity: '20 min walk/run', details: 'Run 2 mins, Walk 1 min', type: 'easy' },
+    { day: 'Friday', activity: 'Rest & Stretch', details: 'Focus on mobility', type: 'rest' },
+    { day: 'Saturday', activity: '30 min Easy Jog', details: '@ 5:45 - 6:15 /km', type: 'easy' },
+    { day: 'Sunday', activity: 'Rest', details: 'Recover', type: 'rest' }
+  ];
+  
+  p0Days.forEach((d, i) => {
+    schedule.push({
+      id: `p0-d${i}`,
+      date: addDays(START_DATE, i),
+      phase: 'Phase 0: The Kickstart',
+      week: 0,
+      ...d
+    });
+  });
+
+  // Helper for Week Generation
+  const generateWeek = (weekNum, mon, tue, wed, thu, fri, sat, sun, phaseName) => {
+    const weekStart = addDays(PHASE_1_START, (weekNum - 1) * 7);
+    const days = [
+      { day: 'Monday', ...mon },
+      { day: 'Tuesday', ...tue },
+      { day: 'Wednesday', ...wed },
+      { day: 'Thursday', ...thu },
+      { day: 'Friday', ...fri },
+      { day: 'Saturday', ...sat },
+      { day: 'Sunday', ...sun },
+    ];
+
+    days.forEach((d, i) => {
+      schedule.push({
+        id: `w${weekNum}-d${i}`,
+        date: addDays(weekStart, i),
+        phase: phaseName,
+        week: weekNum,
+        ...d
+      });
+    });
+  };
+
+  // Phase 1 (Weeks 1-4)
+  const p1 = 'Phase 1: Base Re-building';
+  const easy5k = { activity: '5 km Easy', details: 'Pace: 5:45-6:15 /km', type: 'easy' };
+  const easy6k = { activity: '6 km Easy', details: 'Pace: 5:45-6:15 /km', type: 'easy' };
+  const rest = { activity: 'Rest', details: 'Recover', type: 'rest' };
+  const restCross = { activity: 'Rest or Cross', details: 'Yoga/Swim/Cycle', type: 'cross' };
+
+  generateWeek(1, rest, easy5k, rest, easy5k, restCross, { activity: '8 km Easy', details: 'Pace: 5:45-6:15 /km', type: 'long' }, rest, p1);
+  generateWeek(2, rest, easy5k, rest, easy6k, restCross, { activity: '9 km Easy', details: 'Pace: 5:45-6:15 /km', type: 'long' }, rest, p1);
+  generateWeek(3, rest, easy6k, rest, easy6k, restCross, { activity: '10 km Easy', details: 'Pace: 5:45-6:15 /km', type: 'long' }, rest, p1);
+  generateWeek(4, rest, easy6k, rest, easy5k, restCross, { activity: '12 km Easy', details: 'Pace: 5:45-6:15 /km', type: 'long' }, rest, p1);
+
+  // Phase 2 (Weeks 5-8)
+  const p2 = 'Phase 2: Strength & Endurance';
+  generateWeek(5, rest, 
+    { activity: '6 km Fartlek', details: '1 min @ 4:15/km, 2 min slow x 6', type: 'interval' }, 
+    rest, easy5k, rest, 
+    { activity: '13 km Easy', details: 'Pace: 5:45-6:15 /km', type: 'long' }, rest, p2);
+  
+  generateWeek(6, rest, 
+    { activity: '7 km Tempo', details: 'Warm, 3k @ 4:50/km, Cool', type: 'tempo' }, 
+    rest, easy6k, rest, 
+    { activity: '14 km Easy', details: 'Pace: 5:45-6:15 /km', type: 'long' }, rest, p2);
+
+  generateWeek(7, rest, 
+    { activity: '7 km Hills', details: 'Hard up, Jog down x 6', type: 'interval' }, 
+    rest, easy6k, rest, 
+    { activity: '15 km Easy', details: 'Pace: 5:45-6:15 /km', type: 'long' }, rest, p2);
+
+  generateWeek(8, rest, 
+    { activity: '8 km Tempo', details: 'Warm, 4k @ 4:50/km, Cool', type: 'tempo' }, 
+    rest, easy5k, rest, 
+    { activity: '12 km Cutback', details: 'Pace: 5:45-6:15 /km', type: 'long' }, rest, p2);
+
+  // Phase 3 (Weeks 9-11)
+  const p3 = 'Phase 3: Peak & Sharpen';
+  const easy7k = { activity: '7 km Easy', details: 'Pace: 5:45-6:15 /km', type: 'easy' };
+  
+  generateWeek(9, rest, 
+    { activity: '8 km Speed', details: '4x1km @ 4:15/km, 2 min rest', type: 'interval' }, 
+    rest, easy7k, rest, 
+    { activity: '16 km Easy', details: 'Pace: 5:45-6:15 /km', type: 'long' }, rest, p3);
+
+  generateWeek(10, rest, 
+    { activity: '8 km Tempo', details: 'Warm, 5k @ 4:50/km, Cool', type: 'tempo' }, 
+    rest, easy7k, rest, 
+    { activity: '18 km Peak', details: '10k Easy, 8k @ 4:58/km', type: 'long' }, rest, p3);
+
+  generateWeek(11, rest, 
+    { activity: '7 km Speed', details: '5x800m @ 4:15/km, 2 min rest', type: 'interval' }, 
+    rest, easy5k, rest, 
+    { activity: '12 km Taper', details: 'Pace: 5:45-6:15 /km', type: 'long' }, rest, p3);
+
+  // Phase 4 (Week 12 - Race Week)
+  const p4 = 'Phase 4: Race Week';
+  generateWeek(12, 
+    { activity: 'Rest', details: 'Stretch / Foam Roll', type: 'rest' },
+    { activity: '5 km Easy', details: 'Shakeout. Slow.', type: 'easy' },
+    { activity: 'Rest', details: 'Hydrate', type: 'rest' },
+    { activity: '4 km w/ Strides', details: 'Easy + 4x20sec accelerations', type: 'easy' },
+    { activity: 'Rest', details: 'Carb load', type: 'rest' },
+    { activity: '2 km Shakeout', details: 'Very slow jog', type: 'easy' },
+    { activity: 'RACE DAY', details: 'GOAL PACE: 4:58/km', type: 'race' },
+    p4
+  );
+
+  return schedule;
+};
+
+const FULL_SCHEDULE = generateSchedule();
+
+// --- Components ---
+
+const PacingCard = () => (
+  <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 mb-6">
+    <h3 className="text-lg font-bold text-slate-800 mb-3 flex items-center gap-2">
+      <Activity size={20} className="text-blue-600" />
+      Level A Pacing Targets
+    </h3>
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {Object.entries(PACING).map(([key, data]) => (
+        <div key={key} className="flex justify-between items-center bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+          <span className={`font-semibold ${data.color}`}>{data.label}</span>
+          <div className="text-right">
+            <div className="text-sm font-bold text-slate-900">{data.km} <span className="text-xs text-slate-500">/km</span></div>
+            <div className="text-xs text-slate-400">{data.mile} /mi</div>
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+);
+
+const DayCard = ({ dayData, status, onToggle, isToday }) => {
+  const dateStr = dayData.date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  
+  let bgColor = 'bg-white';
+  let borderColor = 'border-slate-200';
+  
+  if (isToday) {
+    bgColor = 'bg-blue-50';
+    borderColor = 'border-blue-300 ring-1 ring-blue-200';
+  } else if (status?.completed) {
+    bgColor = 'bg-green-50';
+    borderColor = 'border-green-200';
+  }
+
+  const getIcon = () => {
+    if (dayData.type === 'rest') return <Circle size={18} className="text-slate-300" />;
+    if (dayData.type === 'race') return <Award size={18} className="text-yellow-500" />;
+    if (dayData.type === 'long') return <TrendingUp size={18} className="text-purple-500" />;
+    if (dayData.type === 'interval' || dayData.type === 'tempo') return <Activity size={18} className="text-orange-500" />;
+    return <Clock size={18} className="text-blue-400" />;
+  };
+
+  return (
+    <div 
+      onClick={onToggle}
+      className={`${bgColor} ${borderColor} border rounded-lg p-3 sm:p-4 transition-all cursor-pointer hover:shadow-md flex items-start gap-3 sm:gap-4 relative overflow-hidden group`}
+    >
+      {isToday && (
+        <div className="absolute top-0 right-0 bg-blue-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-bl-lg">
+          TODAY
+        </div>
+      )}
+      
+      <div className="pt-1">
+        {status?.completed ? (
+          <CheckCircle size={24} className="text-green-500 fill-green-100" />
+        ) : (
+          <div className="w-6 h-6 rounded-full border-2 border-slate-300 group-hover:border-blue-400 transition-colors" />
+        )}
+      </div>
+
+      <div className="flex-1">
+        <div className="flex justify-between items-start">
+          <div>
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-0.5">
+              {dayData.day} • {dateStr}
+            </p>
+            <h4 className={`font-bold ${status?.completed ? 'text-slate-500 line-through decoration-2 decoration-green-500/30' : 'text-slate-800'}`}>
+              {dayData.activity}
+            </h4>
+          </div>
+          <div className="pt-1">
+            {getIcon()}
+          </div>
+        </div>
+        <p className={`text-sm mt-1 ${status?.completed ? 'text-slate-400' : 'text-slate-600'}`}>
+          {dayData.details}
+        </p>
+      </div>
+    </div>
+  );
+};
+
+export default function TrainingApp() {
+  const [user, setUser] = useState(null);
+  const [progress, setProgress] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState('upcoming'); // upcoming, all
+
+  // 1. Authentication
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        await signInWithCustomToken(auth, __initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+    return () => unsubscribe();
+  }, []);
+
+  // 2. Data Fetching
+  useEffect(() => {
+    if (!user) return;
+    
+    // Follow RULE 1: Strict Paths
+    const docRef = doc(db, 'artifacts', appId, 'users', user.uid, 'training_data', 'progress');
+    
+    const unsubscribe = onSnapshot(docRef, (docSnap) => {
+      if (docSnap.exists()) {
+        setProgress(docSnap.data());
+      } else {
+        setProgress({});
+      }
+      setLoading(false);
+    }, (error) => {
+      console.error("Error fetching progress:", error);
+      setLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, [user]);
+
+  // 3. Toggle Handler
+  const handleToggle = async (dayId) => {
+    if (!user) return;
+    
+    const newStatus = !progress[dayId]?.completed;
+    
+    const docRef = doc(db, 'artifacts', appId, 'users', user.uid, 'training_data', 'progress');
+    
+    // Optimistic update
+    setProgress(prev => ({
+      ...prev,
+      [dayId]: { ...prev[dayId], completed: newStatus }
+    }));
+
+    try {
+      await setDoc(docRef, {
+        [dayId]: { completed: newStatus, timestamp: new Date().toISOString() }
+      }, { merge: true });
+    } catch (err) {
+      console.error("Error saving:", err);
+      // Revert on error
+      setProgress(prev => ({
+        ...prev,
+        [dayId]: { ...prev[dayId], completed: !newStatus }
+      }));
+    }
+  };
+
+  // 4. Derived State
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  
+  // Identify "Today" in the schedule
+  const todayIndex = FULL_SCHEDULE.findIndex(d => {
+    const dDate = new Date(d.date);
+    dDate.setHours(0,0,0,0);
+    return dDate.getTime() === today.getTime();
+  });
+
+  // Stats
+  const completedCount = Object.values(progress).filter(p => p.completed).length;
+  const totalCount = FULL_SCHEDULE.length;
+  const progressPercent = Math.round((completedCount / totalCount) * 100);
+
+  // Filtering logic
+  const filteredSchedule = useMemo(() => {
+    if (activeTab === 'all') return FULL_SCHEDULE;
+    
+    // Show today, plus next 7 days, and any missed incomplete days from the past
+    return FULL_SCHEDULE.filter((d, idx) => {
+      const isPast = idx < todayIndex;
+      const isFuture = idx > todayIndex + 14; // Show next 2 weeks
+      const isDone = progress[d.id]?.completed;
+
+      if (isPast && !isDone) return true; // Show missed workouts
+      if (isPast && isDone) return false; // Hide completed past
+      if (isFuture) return false;
+      return true;
+    });
+  }, [activeTab, todayIndex, progress]);
+
+  if (loading) {
+    return <div className="flex items-center justify-center h-screen text-slate-500">Loading your plan...</div>;
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 font-sans text-slate-900 pb-20">
+      {/* Header */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-10 shadow-sm">
+        <div className="max-w-3xl mx-auto px-4 py-4">
+          <div className="flex justify-between items-center mb-2">
+            <h1 className="text-xl font-extrabold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent">
+              Road to Sub-1:45
+            </h1>
+            <div className="text-xs font-medium text-slate-500 bg-slate-100 px-2 py-1 rounded-full">
+              Feb 15, 2026
+            </div>
+          </div>
+          
+          {/* Progress Bar */}
+          <div className="relative h-2 bg-slate-100 rounded-full overflow-hidden">
+            <div 
+              className="absolute top-0 left-0 h-full bg-blue-500 transition-all duration-500"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+          <div className="flex justify-between mt-1 text-xs text-slate-400 font-medium">
+            <span>{completedCount} runs done</span>
+            <span>{progressPercent}% Complete</span>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-3xl mx-auto px-4 py-6">
+        
+        <PacingCard />
+
+        {/* Tabs */}
+        <div className="flex gap-4 mb-6 border-b border-slate-200">
+          <button 
+            onClick={() => setActiveTab('upcoming')}
+            className={`pb-2 text-sm font-medium transition-colors ${activeTab === 'upcoming' ? 'text-blue-600 border-b-2 border-blue-600' : 'text-slate-400 hover:text-slate-600'}`}
+          >
+            Current Focus
+          </button>
+          <button 
+            onClick={() => setActiveTab('all')}
+            className={`pb-2 text-sm font-medium transition-colors ${activeTab === 'all' ? 'text-blue-600 border-b-2 border-blue-600' : 'text-slate-400 hover:text-slate-600'}`}
+          >
+            Full Plan
+          </button>
+        </div>
+
+        {/* Schedule List */}
+        <div className="space-y-3">
+          {filteredSchedule.length === 0 ? (
+            <div className="text-center py-10 text-slate-400">
+              <p>All caught up! Take a rest.</p>
+            </div>
+          ) : (
+            // Group by Phase/Week visually if viewing All
+            filteredSchedule.reduce((acc, day, index, array) => {
+              // Insert headers when phase or week changes
+              const prev = array[index - 1];
+              const showHeader = !prev || prev.week !== day.week || prev.phase !== day.phase;
+              
+              if (showHeader) {
+                acc.push(
+                  <div key={`header-${day.week}`} className="mt-6 mb-2 flex items-center gap-2">
+                    <span className="text-xs font-bold bg-slate-200 text-slate-600 px-2 py-0.5 rounded">
+                      {day.week === 0 ? 'Start' : `Week ${day.week}`}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-400 uppercase tracking-wide">
+                      {day.phase}
+                    </span>
+                  </div>
+                );
+              }
+
+              const isToday = todayIndex === FULL_SCHEDULE.findIndex(d => d.id === day.id);
+
+              acc.push(
+                <DayCard 
+                  key={day.id} 
+                  dayData={day} 
+                  isToday={isToday}
+                  status={progress[day.id]}
+                  onToggle={() => handleToggle(day.id)}
+                />
+              );
+              return acc;
+            }, [])
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
